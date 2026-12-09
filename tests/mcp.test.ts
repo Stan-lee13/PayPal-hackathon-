@@ -97,9 +97,11 @@ d("MCP server over stdio (simulated PayPal)", () => {
 
     const tools = (await mcp.rpc("tools/list")).result!.tools!;
     const names = tools.map((t) => t.name).sort();
-    expect(names).toEqual(["envelope_accept", "envelope_balance", "envelope_card_cancel", "envelope_card_issue", "envelope_card_list", "envelope_check_agent", "envelope_introduce", "envelope_keep", "envelope_pay", "envelope_promise", "envelope_receipt", "envelope_refund", "envelope_show", "envelope_split", "envelope_transfer"]);
+    expect(names).toEqual(["envelope_accept", "envelope_agent_card", "envelope_balance", "envelope_card_cancel", "envelope_card_issue", "envelope_card_list", "envelope_check_agent", "envelope_concordium_identity", "envelope_concordium_verify_badge", "envelope_introduce", "envelope_keep", "envelope_pay", "envelope_promise", "envelope_receipt", "envelope_refund", "envelope_show", "envelope_split", "envelope_transfer", "envelope_x402_requirements"]);
     const by = Object.fromEntries(tools.map((t) => [t.name, t]));
     for (const n of ["envelope_show", "envelope_balance", "envelope_card_list", "envelope_check_agent", "envelope_introduce", "envelope_receipt"]) expect(by[n]!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    // Concordium identity is readable and nothing more: it names a registry and a wallet, it cannot spend from either.
+    for (const n of ["envelope_agent_card", "envelope_concordium_identity", "envelope_concordium_verify_badge", "envelope_x402_requirements"]) expect(by[n]!.annotations, n).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     for (const n of ["envelope_pay", "envelope_keep", "envelope_accept", "envelope_transfer", "envelope_refund", "envelope_card_cancel"]) expect(by[n]!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     for (const n of ["envelope_split", "envelope_promise", "envelope_card_issue"]) expect(by[n]!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     // there is no tool that seals, closes or revokes: authority comes from a person
@@ -205,7 +207,7 @@ d("MCP server over stdio (simulated PayPal)", () => {
     const ro = client({ ENVELOPE_AGENT: "ops-agent", GATEWAY: http.url, ENVELOPE_DIR: dir, ENVELOPE_MCP_READ_ONLY: "1" });
     try {
       const tools = (await ro.rpc("tools/list")).result!.tools!;
-      expect(tools.map((t) => t.name).sort()).toEqual(["envelope_balance", "envelope_card_list", "envelope_check_agent", "envelope_introduce", "envelope_receipt", "envelope_show"]);
+      expect(tools.map((t) => t.name).sort()).toEqual(["envelope_agent_card", "envelope_balance", "envelope_card_list", "envelope_check_agent", "envelope_concordium_identity", "envelope_concordium_verify_badge", "envelope_introduce", "envelope_receipt", "envelope_show", "envelope_x402_requirements"]);
       expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
       expect((await ro.call("envelope_pay", { amount: 1, payee: "designer@example.com", purpose: "design" })).rpcError).toMatchObject({ code: -32602 });
       expect((await ro.call("envelope_show")).text).toContain("ops-agent holds");
