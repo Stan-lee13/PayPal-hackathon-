@@ -55,6 +55,11 @@ x402 ───────┴─→ settlement (did this exact transfer finalize
 Not addressed, and named as such: a compromised agent process that holds its own Concordium wallet key can still
 transfer outside Envelope. That is the signer problem, and section 4 says why it is not solved here.
 
+A second policy layer, `lib/concordium/seller.ts`, answers the question a badge alone cannot: is the account being
+paid the wallet that badge registers? When a deployment requires registered sellers, only a `valid` badge with an
+`agentWallet` equal to `payTo` passes. A merchant that passes identity but asks to be paid elsewhere is refused.
+It is exported and tested, and not required by default.
+
 ---
 
 ## 3. Payment state machine
@@ -189,9 +194,9 @@ route refuses.
 ```
 npx tsc --noEmit                       exit 0
 npm run build                           exit 0; /api/x402/[resource] and /api/concordium/* in the route list
-npx vitest run                         10 files passed | 34 skipped, 258 passed | 274 skipped
-npx vitest run tests/concordium-identity.test.ts tests/concordium-x402.test.ts tests/concordium-signer-policy.test.ts
-                                       3 files, 58 tests passed
+npx vitest run                         11 files passed | 34 skipped, 266 passed | 274 skipped
+npx vitest run tests/concordium-identity.test.ts tests/concordium-x402.test.ts tests/concordium-signer-policy.test.ts tests/concordium-seller.test.ts
+                                       4 files, 66 tests passed
 ```
 
 The migration chain was applied to an in-memory PostgreSQL (PGlite) from `0000` to `0018`: every file applied,
