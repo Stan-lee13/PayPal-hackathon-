@@ -52,7 +52,7 @@ export function route(key: keyof typeof handlers & string, opts: Opts = {}) {
     // Signature headers from whichever rail is configured, plus the bearer token for schedulers. The rail
     // decides which of these it needs; the HTTP layer does not guess.
     const headers: Record<string, string> = {};
-    req.headers.forEach((v, k) => { if (k.startsWith("paypal-") || k.startsWith("mock-") || k.startsWith("x-rail-") || k === "authorization") headers[k] = v; });
+    req.headers.forEach((v, k) => { if (k.startsWith("paypal-") || k.startsWith("mock-") || k.startsWith("x-rail-") || k === "x-payment" || k === "authorization") headers[k] = v; });
     const out = await run(handler, { params: (await ctx.params) ?? {}, body, headers, raw, scope });
     return json(out.body, out.status);
   };

@@ -29,6 +29,13 @@ export const roots = pgTable("roots", {
   status: text("status", { enum: ["ACTIVE", "CLOSED"] }).notNull().default("ACTIVE"),
   /** Which financial rail placed this hold: "paypal" until another adapter is deployed (lib/rails). */
   railProvider: text("rail_provider").notNull().default("paypal"),
+  /**
+   * Where the ceiling comes from. `provider-hold` is a PayPal authorization: the provider holds the money.
+   * `direct-wallet` is an Envelope policy ceiling with no provider hold behind it (Concordium x402): the
+   * provider does not hold anything, `authorizationId` is null, and features that assume secured funds
+   * (promises, holds) are refused for such a root.
+   */
+  fundingMode: text("funding_mode", { enum: ["provider-hold", "direct-wallet"] }).notNull().default("provider-hold"),
   /** The hold on the principal's funding instrument. Spends are partial captures of it; closing voids the rest. */
   paypalOrderId: text("paypal_order_id"),
   authorizationId: text("authorization_id").unique(),
@@ -717,6 +724,120 @@ export const gatewayKeyTrust = pgTable("gateway_key_trust", {
   note: text("note").notNull().default(""),
 }, (t) => [uniqueIndex("gateway_key_trust_fingerprint").on(t.fingerprint), index("gateway_key_trust_org").on(t.orgId, t.state)]);
 
+// ---------------------------------------------------------------------------
+// Concordium (agent identity and x402 evidence).
+//
+// These tables add a chain identity beside the PayPal-shaped financial rows; they never write a Concordium
+// transaction hash into a PayPal column. A registry link, a wallet binding and a chain payment are three
+// different facts and are kept apart.
+// ---------------------------------------------------------------------------
+
+export const CONCORDIUM_PAYMENT_STATES = [
+  "PREPARED", "RESERVED", "AWAITING_SIGNATURE", "SUBMITTED", "VERIFYING", "FINALIZED", "FAILED", "EXPIRED", "IN_DOUBT",
+] as const;
+export type ConcordiumPaymentState = (typeof CONCORDIUM_PAYMENT_STATES)[number];
+
+/** One CIS-8004 registration this gateway has confirmed for one Envelope agent. */
+export const concordiumIdentities = pgTable("concordium_identities", {
+  id: text("id").primaryKey(),
+  /** The organization that answers for this agent, when it is attributed. Never guessed. */
+  orgId: text("org_id").references(() => organizations.id),
+  agentKey: text("agent_key").notNull(),
+  network: text("network").notNull(),
+  /** The trusted CIS-8004 contract index this record was read from. */
+  registry: text("registry").notNull(),
+  tokenId: text("token_id").notNull(),
+  ownerAccount: text("owner_account").notNull(),
+  agentWallet: text("agent_wallet"),
+  agentUri: text("agent_uri").notNull(),
+  /** SHA-256 of the exact card bytes that were verified. */
+  cardHash: text("card_hash").notNull(),
+  status: text("status", { enum: ["ACTIVE", "REVOKED", "UNKNOWN"] }).notNull().default("UNKNOWN"),
+  verifiedAt: ts("verified_at"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("concordium_identities_agent").on(t.agentKey, t.network, t.registry),
+  uniqueIndex("concordium_identities_token").on(t.network, t.registry, t.tokenId),
+  index("concordium_identities_org").on(t.orgId, t.createdAt),
+]);
+
+/** A challenge, and the binding it produced. One verified binding per agent and network. */
+export const concordiumWalletBindings = pgTable("concordium_wallet_bindings", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").references(() => organizations.id),
+  agentKey: text("agent_key").notNull(),
+  network: text("network").notNull(),
+  account: text("account").notNull(),
+  /** The exact challenge object the agent signed. */
+  challenge: jsonb("challenge").$type<Record<string, unknown>>().notNull(),
+  /** SHA-256 of the canonical challenge: unique, so it can be presented once. */
+  challengeHash: text("challenge_hash").notNull().unique(),
+  /** The agent's signature over the challenge. */
+  agentSig: text("agent_sig"),
+  /** The wallet proof, as submitted, and what was concluded about it. */
+  walletProof: jsonb("wallet_proof").$type<Record<string, unknown>>(),
+  walletScheme: text("wallet_scheme"),
+  status: text("status", { enum: ["PENDING", "VERIFIED", "REVOKED", "EXPIRED"] }).notNull().default("PENDING"),
+  expiresAt: ts("expires_at").notNull(),
+  verifiedAt: ts("verified_at"),
+  revokedAt: ts("revoked_at"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("concordium_bindings_agent").on(t.agentKey, t.network, t.status),
+  index("concordium_bindings_org").on(t.orgId, t.createdAt),
+]);
+
+/**
+ * One chain payment, buying or selling. `direction: "buyer"` is an Envelope agent paying an x402 resource;
+ * `"merchant"` is this gateway receiving a Concordium payment for a resource it serves.
+ *
+ * A PayPal capture id is never written here, and a Concordium transaction hash is never written into a PayPal
+ * column. `transactionHash` is unique, so one on-chain transaction can settle at most one record.
+ */
+export const concordiumPayments = pgTable("concordium_payments", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").references(() => organizations.id),
+  direction: text("direction", { enum: ["buyer", "merchant"] }).notNull(),
+  /** Buyer side: the envelope that authorized it. Merchant side: null. */
+  rootId: text("root_id").references(() => roots.id),
+  leafId: text("leaf_id"),
+  chainIds: jsonb("chain_ids").$type<string[]>().notNull().default([]),
+  agentKey: text("agent_key"),
+  account: text("account"),
+  network: text("network").notNull(),
+  assetId: text("asset_id").notNull(),
+  assetSymbol: text("asset_symbol").notNull(),
+  decimals: integer("decimals").notNull(),
+  /** Atomic units, decimal string. Never a float. */
+  amountAtomic: text("amount_atomic").notNull(),
+  /** The Envelope-side amount in 2-decimal minor units. 0 for a merchant record. */
+  amountMinor: integer("amount_minor").notNull().default(0),
+  /** The account that receives the money. */
+  recipient: text("recipient").notNull(),
+  resource: text("resource").notNull(),
+  /** The requirement object that was verified, and its SHA-256. */
+  requirements: jsonb("requirements").$type<Record<string, unknown>>().notNull(),
+  requirementsHash: text("requirements_hash").notNull(),
+  /** SHA-256 of the signed intent. Unique: one signed intent is one payment. */
+  intentHash: text("intent_hash").unique(),
+  intent: jsonb("intent").$type<Record<string, unknown>>(),
+  status: text("status", { enum: CONCORDIUM_PAYMENT_STATES }).notNull(),
+  transactionHash: text("transaction_hash").unique(),
+  payer: text("payer"),
+  facilitator: text("facilitator"),
+  finality: text("finality"),
+  receipt: jsonb("receipt").$type<Record<string, unknown>>(),
+  problems: jsonb("problems").$type<Array<{ code: string; detail: string }>>().notNull().default([]),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  submittedAt: ts("submitted_at"),
+  finalizedAt: ts("finalized_at"),
+  expiresAt: ts("expires_at"),
+}, (t) => [
+  index("concordium_payments_org").on(t.orgId, t.createdAt),
+  index("concordium_payments_root").on(t.rootId, t.createdAt),
+  index("concordium_payments_status").on(t.status, t.createdAt),
+]);
+
 export type Organization = typeof organizations.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type Membership = typeof memberships.$inferSelect;
@@ -739,3 +860,6 @@ export type RailAccount = typeof railAccounts.$inferSelect;
 export type PositionEntry = typeof positionEntries.$inferSelect;
 export type PositionAttribution = typeof positionAttributions.$inferSelect;
 export type ReconciliationRun = typeof reconciliationRuns.$inferSelect;
+export type ConcordiumIdentity = typeof concordiumIdentities.$inferSelect;
+export type ConcordiumWalletBinding = typeof concordiumWalletBindings.$inferSelect;
+export type ConcordiumPayment = typeof concordiumPayments.$inferSelect;

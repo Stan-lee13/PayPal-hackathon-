@@ -112,6 +112,25 @@ export class Gateway {
   /** Every balance, whether the books add up, and whether PayPal's reported balance covers what agents are owed. */
   books(): Promise<Books> { return this.ok("GET", "/api/bank"); }
 
+  // ───────────────────────────── Concordium identity and x402: reads only ─────────────────────────────
+
+  /** An agent's Agent Card: the exact document a CIS-8004 registry anchors. No balance, budget or organization. */
+  agentCard(key: string): Promise<Record<string, unknown>> { return this.ok("GET", `/api/agents/${encodeURIComponent(key)}/card`); }
+  /** The CIS-8004 registration and wallet binding this gateway confirmed for one agent. Identity only. */
+  concordiumIdentity(key: string): Promise<Record<string, unknown>> { return this.ok("GET", `/api/agents/${encodeURIComponent(key)}/concordium`); }
+  /** Check a badge. `status` is one explicit word; only `valid` is good, and `unavailable` is not it. */
+  verifyBadge(p: { tokenId: string; agentKey?: string; registry?: string; expectedWallet?: string }): Promise<Record<string, unknown>> { return this.ok("POST", "/api/concordium/badge/verify", p); }
+  /** What this deployment is configured to do with Concordium, and what it is not. */
+  concordiumStatus(): Promise<Record<string, unknown>> { return this.ok("GET", "/api/concordium/status"); }
+  /** One chain payment as this gateway recorded it. A receipt proves what was recorded, not that the chain finalized. */
+  concordiumPayment(id: string): Promise<Record<string, unknown>> { return this.ok("GET", `/api/concordium/payments/${encodeURIComponent(id)}`); }
+  /** The 402 challenge of a resource this gateway sells. A 402 is the expected answer, so it is not an error. */
+  async x402Requirements(resource: string): Promise<Record<string, unknown>> {
+    const r = await this.request("GET", `/api/x402/${encodeURIComponent(resource)}`);
+    if (r.status !== 402 && r.status !== 200) throw new EnvelopeError(typeof r.json.error === "string" ? r.json.error : `The gateway answered ${r.status}.`, { kind: "gateway", status: r.status, body: r.json });
+    return r.json;
+  }
+
   // ───────────────────────────── signed requests: the signature is the authority ─────────────────────────────
 
   /** Ask whether an introduction would be honoured. Read-only; the answer is signed by the gateway. */

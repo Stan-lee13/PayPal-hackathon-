@@ -443,13 +443,62 @@ async function auditorToolList(): Promise<Tool[]> {
   return (auditorToolsCache = [...reads, propose]);
 }
 
+/**
+ * READ: Concordium identity and x402 requirements. These read the gateway's public identity surface; they never
+ * sign, never move money, and never return a key. A payment proposal is deliberately not a tool here: it needs a
+ * signer boundary this process must not have.
+ */
+const CONCORDIUM_READ_TOOLS: Tool[] = [
+  {
+    name: "envelope_agent_card",
+    description: "Fetch an agent's public Agent Card: the document a Concordium CIS-8004 registry anchors by hash. It names services, skills and any verified identity, and contains no balance, budget or organization.",
+    inputSchema: { type: "object", properties: { key: { type: "string", description: "The agent's public key" } }, required: ["key"], additionalProperties: false },
+    async run(a) {
+      const r = await gateway.request("GET", `/api/agents/${encodeURIComponent(text(a.key, "key", 60))}/card`);
+      if (r.status !== 200) throw new ToolError(String(r.json.error ?? `The gateway answered ${r.status}.`));
+      return JSON.stringify(r.json);
+    },
+  },
+  {
+    name: "envelope_concordium_identity",
+    description: "Look up the Concordium identity this gateway confirmed for an agent: its CIS-8004 token, registry, owner account, card hash and wallet binding. Identity only; it grants no spending authority.",
+    inputSchema: { type: "object", properties: { key: { type: "string", description: "The agent's public key" } }, required: ["key"], additionalProperties: false },
+    async run(a) {
+      const r = await gateway.request("GET", `/api/agents/${encodeURIComponent(text(a.key, "key", 60))}/concordium`);
+      if (r.status === 404) return "No Concordium identity has been confirmed for this agent.";
+      if (r.status !== 200) throw new ToolError(String(r.json.error ?? `The gateway answered ${r.status}.`));
+      return JSON.stringify(r.json);
+    },
+  },
+  {
+    name: "envelope_concordium_verify_badge",
+    description: "Verify a Verified by Concordium badge: the registry record must be Active, the card's bytes must hash to the anchored value, and the card must carry the Envelope identity extension. The answer is one explicit status; only 'valid' is good, and 'unavailable' means nothing was proven.",
+    inputSchema: { type: "object", properties: { tokenId: { type: "string", description: "The CIS-8004 token id" }, key: { type: "string", description: "The Envelope agent key the card must name" }, expectedWallet: { type: "string", description: "Require this registered payment account" } }, required: ["tokenId"], additionalProperties: false },
+    async run(a) {
+      const r = await gateway.request("POST", "/api/concordium/badge/verify", { tokenId: text(a.tokenId, "tokenId", 30), ...(typeof a.key === "string" ? { agentKey: a.key } : {}), ...(typeof a.expectedWallet === "string" ? { expectedWallet: a.expectedWallet } : {}) });
+      if (r.status !== 200 && r.status !== 503) throw new ToolError(String(r.json.error ?? `The gateway answered ${r.status}.`));
+      return `${String(r.json.status)}: ${String(r.json.detail ?? "")}${r.json.owner ? ` Owner ${String(r.json.owner)}.` : ""}`;
+    },
+  },
+  {
+    name: "envelope_x402_requirements",
+    description: "Ask what an x402-protected resource costs: network, asset, payee, amount in atomic units and the resource it buys. Reading it moves no money; a payment still needs a signed intent and a wallet.",
+    inputSchema: { type: "object", properties: { resource: { type: "string", description: "The resource name, as in /api/x402/<resource>" } }, required: ["resource"], additionalProperties: false },
+    async run(a) {
+      const r = await gateway.request("GET", `/api/x402/${encodeURIComponent(text(a.resource, "resource", 80))}`);
+      if (r.status !== 402 && r.status !== 200) throw new ToolError(String(r.json.error ?? `The gateway answered ${r.status}.`));
+      return JSON.stringify(r.json);
+    },
+  },
+];
+
 /** What a client may assume about a tool without calling it (MCP tool annotations). */
-const READ = new Set(READ_TOOLS.map((t) => t.name));
+const READ = new Set([...READ_TOOLS, ...CONCORDIUM_READ_TOOLS].map((t) => t.name));
 const IRREVERSIBLE = new Set(["envelope_pay", "envelope_keep", "envelope_accept", "envelope_transfer", "envelope_refund", "envelope_card_cancel"]);
 const annotations = (name: string) => (AUDITOR || READ.has(name)
   ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
   : { readOnlyHint: false, destructiveHint: IRREVERSIBLE.has(name), idempotentHint: false, openWorldHint: true });
-const TOOLS: Tool[] = READ_ONLY ? READ_TOOLS : [...READ_TOOLS, ...ACT_TOOLS];
+const TOOLS: Tool[] = READ_ONLY ? [...READ_TOOLS, ...CONCORDIUM_READ_TOOLS] : [...READ_TOOLS, ...CONCORDIUM_READ_TOOLS, ...ACT_TOOLS];
 
 const send = (msg: object) => process.stdout.write(JSON.stringify(msg) + "\n");
 async function handle(m: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> }) {

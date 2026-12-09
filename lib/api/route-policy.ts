@@ -95,6 +95,20 @@ export const ROUTE_POLICY: Readonly<Record<string, RoutePolicy>> = {
   "POST /api/cards/charge": { category: "signed-agent", permission: null, enforcement: "enforced", note: "Signed by the merchant the card is locked to." },
   "POST /api/cards/cancel": { category: "signed-agent", permission: null, enforcement: "enforced", note: "Signed by the holder or the account's owner." },
 
+  // ---- Concordium identity and x402 payments ----
+  "GET /api/agents/:key/card": { category: "public", permission: null, enforcement: "enforced", note: "A curated public Agent Card. It carries no balance, member, receipt or organization id, and its bytes are what a registry's hash commits to." },
+  "GET /api/agents/:key/concordium": { category: "public", permission: null, enforcement: "enforced", note: "A confirmed CIS-8004 registration and wallet binding for one agent: identity only, no money." },
+  "GET /api/concordium/status": { category: "public", permission: null, enforcement: "enforced", note: "Deployment capabilities: which network, which registry, and whether payments are configured at all. No tenant data." },
+  "POST /api/concordium/badge/verify": { category: "public", permission: null, enforcement: "enforced", note: "Read-only proof-of-identity check against the trusted registry. It can write nothing, and an unreachable registry is reported as unavailable, never valid." },
+  "POST /api/concordium/bindings": { category: "public", permission: null, enforcement: "enforced", note: "Issues one short-lived, single-use challenge for an agent key and account. It moves no money and records no identity; the binding exists only after both signatures verify." },
+  "POST /api/concordium/bindings/verify": { category: "signed-agent", permission: null, enforcement: "enforced", note: "The agent's own signature over a challenge issued here, plus a wallet proof. A challenge is consumed once." },
+  "POST /api/concordium/identities": { category: "session", permission: "provider.manage", enforcement: "enforced", session: "required", note: "Sign-in required; provider.manage. Records a registration only after the gateway reads it from the registry and checks the card hash; the request cannot assert its own owner." },
+  "POST /api/concordium/payments/prepare": { category: "signed-agent", permission: null, enforcement: "enforced", note: "The signed intent and its chain are the authority. It reserves budget and returns a wallet proposal; the gateway holds no signing key." },
+  "POST /api/concordium/payments/:id/settle": { category: "session", permission: "budget.manage", enforcement: "enforced", session: "required", note: "Sign-in required; budget.manage. Drives the facilitator for a payment the caller's organization owns; another organization's payment is 404." },
+  "GET /api/concordium/payments/:id": { category: "session", permission: "payment.read", enforcement: "enforced", session: "required", note: "Sign-in required. One chain payment's recorded state, scoped to the caller's organization." },
+  "GET /api/x402/:resource": { category: "public", permission: null, enforcement: "enforced", note: "The 402 challenge of the resource this deployment sells. It names a price and a payee; it reads no tenant data." },
+  "POST /api/x402/:resource": { category: "public", permission: null, enforcement: "enforced", note: "The x-payment payload is the credential: the facilitator verifies and settles it before the resource is released. No session is involved and none would help." },
+
   // ---- Proofs and public profiles ----
   "GET /api/proof/:root": { category: "public", permission: null, enforcement: "enforced", note: "Signed records only; nothing private is added." },
   "GET /api/proof/:root/:spend": { category: "public", permission: null, enforcement: "enforced", note: "One payment's path back to the owner." },

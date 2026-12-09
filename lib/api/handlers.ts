@@ -22,6 +22,7 @@ import { verifyChain } from "../ledger/chain";
 import { rail, railMode } from "../rails";
 import { REASON_TEXT } from "../reasons";
 import { demoEnabled, policyFor } from "./route-policy";
+import * as CC from "../concordium/api";
 
 /** Demo and simulation routes are development tools; production refuses them, whatever the UI links to. */
 const DEMO_OFF: Output = { status: 404, body: { error: "This demo endpoint is not available in production." } };
@@ -409,6 +410,33 @@ export const handlers: Record<string, Handler> = {
     const r = await G.revoke(signed as never);
     return { body: { block: { id: r.block.id, revokedAt: r.block.revokedAt }, root: { status: r.root.status, capturedMinor: r.root.capturedMinor, refundedMinor: r.root.refundedMinor, releasedMinor: r.root.releasedMinor } } };
   },
+
+  // ---- Concordium: agent identity, badge verification, wallet binding, x402 payments ----
+
+  /** The Agent Card for one agent: public, curated, and the exact bytes a registry hashes. */
+  "GET /api/agents/:key/card": CC.agentCard,
+  /** The CIS-8004 registration and wallet binding this gateway confirmed for one agent. Identity only. */
+  "GET /api/agents/:key/concordium": CC.concordiumIdentity,
+  /** What this deployment is configured to do with Concordium, and what it is not. */
+  "GET /api/concordium/status": async () => CC.concordiumStatus(),
+  /** Check a badge: active registration, trusted registry, card hash, Envelope extension. */
+  "POST /api/concordium/badge/verify": CC.verifyBadgeEndpoint,
+  /** Ask for a fresh, single-use challenge to bind an Envelope key to a Concordium account. */
+  "POST /api/concordium/bindings": CC.createBinding,
+  /** Present both proofs against one challenge. */
+  "POST /api/concordium/bindings/verify": CC.verifyBinding,
+  /** Record a registration the gateway itself read from the registry and checked. */
+  "POST /api/concordium/identities": CC.recordIdentity,
+  /** Verify a signed Concordium payment intent, reserve the budget, and ask the signer for a proposal. */
+  "POST /api/concordium/payments/prepare": CC.preparePayment,
+  /** Ask the facilitator to verify and settle a payment payload, then read its finality. */
+  "POST /api/concordium/payments/:id/settle": CC.settlePayment,
+  /** What this gateway recorded about one chain payment. */
+  "GET /api/concordium/payments/:id": CC.paymentStatus,
+  /** Merchant side: the 402 that names the price. */
+  "GET /api/x402/:resource": CC.x402Challenge,
+  /** Merchant side: take the x-payment header, settle it, and only then release the resource. */
+  "POST /api/x402/:resource": CC.x402Settle,
 
   /** The gateway's public key, so receipts, statements and promise notes can be checked offline. */
   "GET /api/gateway/key": async () => ({ body: { publicKey: (await G.gatewayKey()).publicKey, signs: [...G.RECEIPT_VERSIONS, G.STANDING_VERSION, G.PROMISE_NOTE_VERSION] } }),
