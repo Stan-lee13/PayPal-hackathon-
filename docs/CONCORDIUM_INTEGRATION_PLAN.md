@@ -87,17 +87,21 @@ Rules the code enforces:
 
 ## 4. The signer boundary
 
-`lib/concordium/signer.ts` offers exactly three signers:
+`lib/concordium/signer.ts` offers exactly four signers:
 
 | signer | what it does | when it is used |
 |--------|--------------|-----------------|
 | `wallet-handoff` (default) | returns `{ status: "proposal", payload, summary }` and signs nothing | every deployment unless configured otherwise |
 | `mock` | signs in memory, for tests | `ENVELOPE_CONCORDIUM_SIGNER=mock`, never in production |
-| `none` | refuses everything | a misconfiguration |
+| `remote` | posts the exact bytes to a deployment-run signing service, behind the gate | `ENVELOPE_CONCORDIUM_SIGNER=remote` **and** `ENVELOPE_CONCORDIUM_SIGNER_URL` |
+| `none` | refuses everything | a misconfiguration, or `remote` with no address |
 
-There is deliberately **no server-side private-key signer**. An agent that can sign any transfer it is handed is
-a wallet outside Envelope's policy, and Envelope's limits would become advisory. Until then a real payment stops
-at `AWAITING_SIGNATURE`.
+There is deliberately **no private-key signer in this repository**. An agent that can sign any transfer it is
+handed is a wallet outside Envelope's policy, and Envelope's limits would become advisory.
+
+`remote` is the only mode that can complete a payment by itself, and it is reachable only through the gate: it
+cannot sign a payment the gateway has not recorded, verified and claimed. Without a signing service a real
+payment stops at `AWAITING_SIGNATURE`.
 
 ### The gate a real signer must sit behind
 
@@ -115,9 +119,22 @@ service) must be wrapped in. It holds no key; it decides whether a key may be us
 6. the raw signer returns a signature. A failure after the claim calls `gate.release`, so a broken signer strands
    one payment instead of paying twice.
 
-It is exported and tested, and **not wired**: `signerFor()` still returns `wallet-handoff`, because this repository
-has no reviewed raw signer to wrap. A deployment that adds one must also implement `SigningGate.load/claim` over
-`concordium_payments` (claim = `UPDATE … SET status = 'AWAITING_SIGNATURE' WHERE id = … AND status = 'RESERVED'`).
+It is wired. `signerFor(config, gate)` returns the gated signer for `remote` and the handoff for `wallet-handoff`,
+so the gate is the only path to a signature. `paymentSigningGate()` in `lib/concordium/store.ts` is the gate over
+`concordium_payments`:
+
+- `load` maps a row to the facts the gate compares: intent hash, status, expiry, account, chain id, asset, atomic
+  amount, recipient, resource. The chain id comes from the same configuration the intent was checked against, so
+  the comparison is against the value the requirement was written with.
+- `claim` is one conditional `UPDATE … SET status = 'AWAITING_SIGNATURE' WHERE id = … AND status = 'RESERVED' AND
+  intent_hash = … AND amount_atomic = … AND recipient = …`. One arrival changes a row; a second changes none and
+  is told `already`. Nothing new is needed in the schema: the claim *is* the state transition the payment already
+  had.
+- `release` returns a failed attempt to `RESERVED`, so a signing service that was briefly unreachable may be tried
+  again. A call that returned a signature is never released.
+
+The signing service is called with `{ domain, payload, summary }`, the same object a person is shown. A response
+without a signature, or with a signature but no scheme, throws and the claim is released.
 
 ---
 

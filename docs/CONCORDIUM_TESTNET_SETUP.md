@@ -10,7 +10,7 @@ claim that a real payment has happened: none has.
 | Agent Card, badge verification against a configured registry reader | Implemented and unit tested |
 | Wallet-binding challenge, bindings, identities | Implemented; a real account proof returns `unavailable` because no verifier is configured |
 | Signed payment intent, requirement comparison, budget reservation | Implemented and unit tested; the reservation SQL needs a PostgreSQL run |
-| Signer | `wallet-handoff`: it builds a proposal and signs nothing |
+| Signer | `wallet-handoff` by default: it builds a proposal and signs nothing. `remote` is implemented behind a policy gate, but no signing service is configured here |
 | Facilitator | Adapter only; not tested against a live service |
 | Real testnet payment, registration, settlement | **Not done** |
 | Owner UI | **Not built** |
@@ -36,7 +36,8 @@ payment is possible with only the merchant address above.
 | `ENVELOPE_CONCORDIUM_REGISTRY_TESTNET` | The CIS-8004 registry contract on **testnet**. There is no default: the mainnet `10082` is a different contract |
 | `ENVELOPE_CONCORDIUM_REGISTRY_URL` | A reader that resolves CIS-8004 tokens. Absent, every badge check reports `unavailable` |
 | `ENVELOPE_CONCORDIUM_FACILITATOR_TESTNET` | The x402 facilitator base URL. Absent, every payment is refused |
-| `ENVELOPE_CONCORDIUM_SIGNER` | `wallet-handoff` (default). `mock` is refused in production |
+| `ENVELOPE_CONCORDIUM_SIGNER` | `wallet-handoff` (default). `mock` is refused in production. `remote` needs the next row |
+| `ENVELOPE_CONCORDIUM_SIGNER_URL` | The address of your own signing service. Without it, `remote` is reported as `none` and nothing is signed |
 | `ENVELOPE_X402_RESOURCE` | The resource name this gateway sells, e.g. `market-data` |
 | `ENVELOPE_X402_PRICE_ATOMIC` | The price in atomic units, as a decimal string |
 | `ENVELOPE_X402_PAY_TO` | The merchant address above |
@@ -65,7 +66,8 @@ with Envelope as its ceiling.
 
 ## Next steps, in order
 
-1. A `SigningGate` over `concordium_payments`, so `policyGatedSigner` can be wired to a reviewed signer.
+1. A signing service that holds a testnet key. The gateway already refuses to use one without a gate, and the
+   gate already claims a payment once over `concordium_payments`; the service itself is yours to run.
 2. An owner page that shows the card, the badge verdict and a proposed payment before approval.
 3. A live registry reader and a live facilitator, then one real testnet payment from a payer account to the
    merchant address above.

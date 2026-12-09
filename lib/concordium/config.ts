@@ -49,8 +49,11 @@ export type ConcordiumConfig = {
   network: NetworkConfig;
   /** A registry reader that resolves CIS-8004 tokens. Null: verification reports `unavailable`. */
   registryUrl: string | null;
-  /** The signer boundary in use. `none` means no payment can be signed at all. */
-  signer: "none" | "mock" | "wallet-handoff";
+  /**
+   * The signer boundary in use. `remote` means a deployment-run signing service behind the policy gate. `none`
+   * means no payment can be signed at all.
+   */
+  signer: "none" | "mock" | "wallet-handoff" | "remote";
   /** Direct-wallet roots are only allowed when this says so. */
   directWalletRoots: boolean;
   /** Read at use time so a test or a deployment can change it without a rebuild. */
@@ -113,11 +116,20 @@ export function readNetworkConfig(env: Record<string, string | undefined> = proc
   };
 }
 
-/** The signer in force. A mock signer is never available in production; a missing signer signs nothing. */
+/**
+ * The signer in force. A mock signer is never available in production; a missing signer signs nothing.
+ *
+ * `remote` demands `ENVELOPE_CONCORDIUM_SIGNER_URL`. A remote signer with no address signs nothing, so the mode
+ * is reported as `none` rather than as a capability that does not exist.
+ */
 export function readSignerMode(env: Record<string, string | undefined> = process.env): ConcordiumConfig["signer"] {
   const want = env.ENVELOPE_CONCORDIUM_SIGNER ?? "wallet-handoff";
   if (want === "mock") return env.NODE_ENV === "production" ? "none" : "mock";
   if (want === "wallet-handoff") return "wallet-handoff";
+  if (want === "remote") {
+    const url = (env.ENVELOPE_CONCORDIUM_SIGNER_URL ?? "").trim();
+    return /^https?:\/\/[^\s]+$/.test(url) ? "remote" : "none";
+  }
   return "none";
 }
 
@@ -185,11 +197,13 @@ export function capabilities(config: ConcordiumConfig = readConfig()) {
     completesPayment: completes,
     x402Support: completes,
     signer: config.signer,
+    /** True only for a deployment-run signing service behind the policy gate. */
+    policyGatedSigner: config.signer === "remote",
     directWalletRoots: config.directWalletRoots,
     note: !configured
       ? "No payment can be signed here: a facilitator and a signer must both be configured."
       : proposalOnly
         ? "A payment can be prepared for a wallet to approve. Nothing is signed or settled by this gateway, so x402 support is not claimed."
-        : "Payments are configured. A payment is still signed only through the signer boundary.",
+        : "Payments are configured. A payment is signed only through the signer boundary, which checks it against the recorded payment first.",
   };
 }

@@ -4,18 +4,23 @@
  * An Envelope key proves authority. A Concordium account controls funds. They are different keys, and this
  * module exists so the second one is never quietly treated as the first.
  *
- * There are exactly three signers here:
+ * There are four signers here:
  *
  *   • `wallet-handoff` — builds a signable proposal and stops. The owner's own wallet signs. This is the only
  *     signer that is offered by default, and it holds no secret.
  *   • `mock` — signs deterministically in memory for tests and local development. It refuses in production.
+ *   • `remote` — a signing service run by the deployment, reached only through the policy gate in
+ *     `authorization.ts`. It holds no key in this repository.
  *   • none — no signer. Every payment attempt is refused.
  *
- * There is deliberately no server-side private-key signer. A process that can sign any transfer it is handed is
- * a wallet outside Envelope's policy, which would make Envelope's limits advisory. Until a policy-gated remote
- * signer exists and is reviewed, production remains on `wallet-handoff` and cannot complete a payment alone.
+ * There is deliberately no server-side private-key signer in this codebase. A process that can sign any transfer
+ * it is handed is a wallet outside Envelope's policy, which would make Envelope's limits advisory. A `remote`
+ * signer is only reachable behind the gate, so it may sign only a payment this gateway has already verified and
+ * claimed once.
  */
 import type { ConcordiumConfig } from "./config";
+import type { SigningGate } from "./authorization";
+import { remoteSigner } from "./remote-signer";
 
 export type SignerRequest = {
   /** The signed-intent domain. A signer must never sign bytes from another domain. */
@@ -78,9 +83,15 @@ export const noSigner: PaymentSigner = {
 };
 
 /** The signer this deployment may use. A misconfiguration fails closed. */
-export function signerFor(config: ConcordiumConfig): PaymentSigner {
+export function signerFor(config: ConcordiumConfig, gate?: SigningGate): PaymentSigner {
   if (config.signer === "mock") return { ...walletHandoffSigner, id: "mock-missing", kind: "none", available: () => false, sign: async () => ({ status: "refused", reason: "A mock signer was requested without one being provided." }) };
   if (config.signer === "wallet-handoff") return walletHandoffSigner;
+  if (config.signer === "remote") {
+    const url = (config.env.ENVELOPE_CONCORDIUM_SIGNER_URL ?? "").trim();
+    if (!url) return { ...noSigner, id: "remote-misconfigured", sign: async () => ({ status: "refused", reason: "A remote signer was requested without ENVELOPE_CONCORDIUM_SIGNER_URL, so nothing can be signed." }) };
+    if (!gate) return { ...noSigner, id: "remote-ungated", sign: async () => ({ status: "refused", reason: "A remote signer needs a signing gate over the recorded payments. None was supplied, so nothing was signed." }) };
+    return remoteSigner({ id: "remote", url, gate });
+  }
   return noSigner;
 }
 

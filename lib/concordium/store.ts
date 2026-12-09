@@ -14,6 +14,8 @@ import { visibleTo, type TenantScope } from "../db/tenant-context";
 import * as E from "../envelope/core";
 import { newId } from "../ids";
 import type { ConcordiumPaymentState } from "../db/schema";
+import type { SigningFacts, SigningGate } from "./authorization";
+import { readNetworkConfig } from "./config";
 
 // ---------------------------------------------------------------------------
 // Identity links
@@ -218,6 +220,21 @@ export async function insertPayment(input: NewPayment) {
   return row!;
 }
 
+/**
+ * Insert a merchant payment once per payload.
+ *
+ * Two requests that carry the same bytes may both finish their facilitator calls. The unique index on
+ * `intent_hash` decides which one creates the record: the loser gets `duplicate` and must not release the
+ * resource. That is the difference between a retry and a second delivery.
+ */
+export async function claimMerchantPayment(input: NewPayment & { intentHash: string }) {
+  const [row] = await getDb().insert(concordiumPayments).values({ id: newId("ccp"), ...input })
+    .onConflictDoNothing({ target: concordiumPayments.intentHash })
+    .returning();
+  if (row) return { row, duplicate: false as const };
+  return { row: await paymentByIntentHash(input.intentHash), duplicate: true as const };
+}
+
 export async function paymentByIntentHash(hash: string) {
   return getDb().query.concordiumPayments.findFirst({ where: eq(concordiumPayments.intentHash, hash) });
 }
@@ -233,6 +250,64 @@ export async function paymentByTransaction(hash: string) {
 export async function updatePayment(id: string, patch: Partial<typeof concordiumPayments.$inferInsert>) {
   const [row] = await getDb().update(concordiumPayments).set(patch).where(eq(concordiumPayments.id, id)).returning();
   return row ?? null;
+}
+
+/**
+ * The signing gate over `concordium_payments`.
+ *
+ * The claim is one conditional UPDATE: `RESERVED` becomes `AWAITING_SIGNATURE` for exactly one arrival. A second
+ * arrival updates nothing and is told `already`. `release` puts a failed attempt back to `RESERVED`, so a signing
+ * service that was briefly unreachable can be tried again; a claim that produced a signature is never released.
+ *
+ * The network fact is the chain id the intent bound, which is how the requirement was written. The row stores the
+ * network id, so it is mapped through the same configuration the intent was checked against.
+ */
+export function paymentSigningGate(env: Record<string, string | undefined> = process.env): SigningGate {
+  return {
+    async load(paymentId) {
+      const row = await paymentById(paymentId);
+      if (!row) return null;
+      const network = readNetworkConfig({ ...env, ENVELOPE_CONCORDIUM_NETWORK: row.network === "concordium-mainnet" ? "mainnet" : "testnet" }).caip2;
+      const facts: SigningFacts = {
+        paymentId: row.id,
+        intentHash: row.intentHash ?? "",
+        status: row.status,
+        expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : "",
+        account: row.account ?? "",
+        network,
+        asset: row.assetId,
+        amountAtomic: row.amountAtomic,
+        recipient: row.recipient,
+        resource: row.resource,
+      };
+      return facts;
+    },
+    async claim(facts) {
+      const [claimed] = await getDb().update(concordiumPayments)
+        .set({ status: "AWAITING_SIGNATURE" })
+        .where(and(
+          eq(concordiumPayments.id, facts.paymentId),
+          eq(concordiumPayments.status, "RESERVED"),
+          eq(concordiumPayments.intentHash, facts.intentHash),
+          sql`${concordiumPayments.amountAtomic} = ${facts.amountAtomic}`,
+          sql`${concordiumPayments.recipient} = ${facts.recipient}`,
+        ))
+        .returning({ id: concordiumPayments.id });
+      if (claimed) return "claimed";
+      const now = await paymentById(facts.paymentId);
+      if (!now) return "unavailable";
+      return now.status === "RESERVED" ? "unavailable" : "already";
+    },
+    async release(facts) {
+      await getDb().update(concordiumPayments)
+        .set({ status: "RESERVED" })
+        .where(and(
+          eq(concordiumPayments.id, facts.paymentId),
+          eq(concordiumPayments.status, "AWAITING_SIGNATURE"),
+          eq(concordiumPayments.intentHash, facts.intentHash),
+        ));
+    },
+  };
 }
 
 export async function paymentsVisible(scope: TenantScope | null | undefined, limit = 50) {

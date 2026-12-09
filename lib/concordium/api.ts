@@ -244,7 +244,9 @@ export async function preparePayment(input: In): Promise<Out> {
     expiresAt: new Date(signed.request.expiresAt),
   });
 
-  const signer = signerFor(config);
+  // A configured remote signer is reached only through the gate, which claims this payment once before the
+  // signing service is called. The default wallet handoff ignores the gate: it signs nothing.
+  const signer = signerFor(config, S.paymentSigningGate(config.env));
   const proposal = await signer.sign({
     domain: CONCORDIUM_INTENT_VERSION,
     payload: signed.request,
@@ -255,8 +257,9 @@ export async function preparePayment(input: In): Promise<Out> {
     return { status: 503, body: { error: proposal.reason, paymentId: payment.id, status: released?.status ?? "FAILED" } };
   }
   if (proposal.status === "signed") {
+    // The gate already moved this payment to AWAITING_SIGNATURE; the update is a no-op when it did.
     await S.updatePayment(payment.id, { status: "AWAITING_SIGNATURE" });
-    return { status: 202, body: { paymentId: payment.id, status: "AWAITING_SIGNATURE", signature: proposal, note: "Signed locally by a configured signer. Submit the payload to the facilitator to settle." } };
+    return { status: 202, body: { paymentId: payment.id, status: "AWAITING_SIGNATURE", signature: proposal, note: "Signed by the configured signer after the policy gate checked and claimed this payment. Submit the payload to the facilitator to settle." } };
   }
   await S.updatePayment(payment.id, { status: "AWAITING_SIGNATURE" });
   return { status: 202, body: { paymentId: payment.id, status: "AWAITING_SIGNATURE", proposal: proposal.proposal, note: proposal.note, marker: PROPOSAL_NOTE } };
@@ -435,8 +438,9 @@ export async function x402Settle(input: In, facilitator: Facilitator | null = nu
   const chain = await f.status(settle.transaction);
   const asset = findAsset(m.config.network, requirement.asset)!;
   const minor = atomicToMinorExact(requirement.maxAmountRequired, asset.decimals) ?? 0;
-  const already = await S.paymentByTransaction(settle.transaction);
-  const row = already ?? await S.insertPayment({
+  // The record is created once per payload. Two requests that both finish settling race on the unique
+  // `intent_hash`; the one that loses creates nothing and is told so instead of receiving the resource twice.
+  const claimed = await S.claimMerchantPayment({
     orgId: input.scope?.orgId ?? null, direction: "merchant", rootId: null, leafId: null, chainIds: [],
     agentKey: null, account: null, network: m.config.network.id, assetId: asset.id, assetSymbol: asset.symbol, decimals: asset.decimals,
     amountAtomic: requirement.maxAmountRequired, amountMinor: minor, recipient: requirement.payTo, resource: requirement.resource,
@@ -444,6 +448,14 @@ export async function x402Settle(input: In, facilitator: Facilitator | null = nu
     status: chain.status === "finalized" ? "FINALIZED" : "SUBMITTED", expiresAt: null,
     problems: chain.status === "unavailable" ? [{ code: "FINALITY_UNKNOWN", detail: chain.reason }] : [],
   });
+  if (!claimed.row) return { status: 409, body: { error: "This payment payload was already presented.", status: "duplicate" } };
+  if (claimed.duplicate) {
+    return { status: 409, body: {
+      paymentId: claimed.row.id, status: claimed.row.status, transaction: claimed.row.transactionHash, duplicate: true,
+      error: "This payment payload was already presented. The resource is released once; read the payment's status instead.",
+    } };
+  }
+  const row = claimed.row;
   await S.updatePayment(row.id, {
     transactionHash: settle.transaction,
     payer: verify.payer ?? (chain.status === "finalized" ? chain.payer : null),
