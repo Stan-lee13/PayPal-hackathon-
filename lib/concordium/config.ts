@@ -65,6 +65,16 @@ const CCD: AssetConfig = { id: "ccd", kind: "CCD", symbol: "CCD", decimals: 6 };
  */
 const MAINNET_REGISTRY: RegistryContracts = { cis8004: "10082", cis8: "10081" };
 
+/**
+ * CAIP-2 chain ids. Concordium names a network by the first 32 hex characters of its genesis block hash, so
+ * `ccd:testnet` is not an identifier: it names no network at all. These two values are the ones in the official
+ * CAIP identifiers page and in the x402 Concordium scheme. An override is still read from the environment.
+ */
+export const CONCORDIUM_CAIP2 = {
+  testnet: "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  mainnet: "ccd:9dd9ca4d19e9393877d2c44b70f89acb",
+} as const;
+
 /** A PLT list from the environment: `id:symbol:decimals` entries separated by commas. A bad entry is refused. */
 export function parsePltList(value: string | undefined): { assets: AssetConfig[]; problems: string[] } {
   const assets: AssetConfig[] = [];
@@ -89,7 +99,7 @@ export function readNetworkConfig(env: Record<string, string | undefined> = proc
   return {
     id,
     caip2: (mainnet ? env.ENVELOPE_CONCORDIUM_CAIP2_MAINNET : env.ENVELOPE_CONCORDIUM_CAIP2_TESTNET)
-      ?? (mainnet ? "ccd:mainnet" : "ccd:testnet"),
+      ?? (mainnet ? CONCORDIUM_CAIP2.mainnet : CONCORDIUM_CAIP2.testnet),
     label: mainnet ? "Concordium mainnet" : "Concordium testnet",
     explorer: (mainnet ? env.ENVELOPE_CONCORDIUM_EXPLORER_MAINNET : env.ENVELOPE_CONCORDIUM_EXPLORER_TESTNET) ?? null,
     registry: {
@@ -158,7 +168,11 @@ export function minorToAtomic(minor: number, decimals: number): string {
  */
 export function capabilities(config: ConcordiumConfig = readConfig()) {
   const problems = parsePltList(config.env[config.network.id === "concordium-mainnet" ? "ENVELOPE_CONCORDIUM_PLT_MAINNET" : "ENVELOPE_CONCORDIUM_PLT_TESTNET"]).problems;
-  const payments = Boolean(config.network.facilitator) && config.signer !== "none";
+  const configured = Boolean(config.network.facilitator) && config.signer !== "none";
+  // A wallet handoff returns a proposal, not a payment. Calling that "x402 support" would tell a merchant or an
+  // Agent Card reader that money can move when it cannot, so the two are reported apart.
+  const proposalOnly = config.signer === "wallet-handoff";
+  const completes = configured && !proposalOnly;
   return {
     network: config.network.id,
     caip2: config.network.caip2,
@@ -166,12 +180,16 @@ export function capabilities(config: ConcordiumConfig = readConfig()) {
     assets: config.network.assets,
     assetProblems: problems,
     identity: Boolean(config.network.registry.cis8004) && Boolean(config.registryUrl),
-    payments,
-    x402Support: payments,
+    payments: configured,
+    proposalOnly,
+    completesPayment: completes,
+    x402Support: completes,
     signer: config.signer,
     directWalletRoots: config.directWalletRoots,
-    note: payments
-      ? "Payments are configured. A payment is still signed only through the signer boundary."
-      : "No payment can be signed here: a facilitator and a signer must both be configured.",
+    note: !configured
+      ? "No payment can be signed here: a facilitator and a signer must both be configured."
+      : proposalOnly
+        ? "A payment can be prepared for a wallet to approve. Nothing is signed or settled by this gateway, so x402 support is not claimed."
+        : "Payments are configured. A payment is still signed only through the signer boundary.",
   };
 }

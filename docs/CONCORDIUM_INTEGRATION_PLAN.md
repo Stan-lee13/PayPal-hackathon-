@@ -175,7 +175,7 @@ All twelve are in `lib/api/route-policy.ts`, and `tests/route-authorization.test
 | `ENVELOPE_CONCORDIUM_NETWORK` | `testnet` (default) or `mainnet` |
 | `ENVELOPE_CONCORDIUM_REGISTRY_TESTNET` / `_MAINNET` | CIS-8004 contract index. Mainnet defaults to `10082` (CIS-8 `10081`); **testnet has no default** |
 | `ENVELOPE_CONCORDIUM_CIS8_TESTNET` / `_MAINNET` | Optional CIS-8 contract index |
-| `ENVELOPE_CONCORDIUM_CAIP2_TESTNET` / `_MAINNET` | Chain id string, default `ccd:testnet` / `ccd:mainnet` |
+| `ENVELOPE_CONCORDIUM_CAIP2_TESTNET` / `_MAINNET` | Chain id string. Default `ccd:4221332d34e1694168c2a0c0b3fd0f27` (testnet) and `ccd:9dd9ca4d19e9393877d2c44b70f89acb` (mainnet), from the official CAIP identifiers page. A name like `ccd:testnet` is not a chain id: Concordium uses the first 32 hex characters of the genesis block hash |
 | `ENVELOPE_CONCORDIUM_PLT_TESTNET` / `_MAINNET` | `id:SYMBOL:decimals,...`; decimals are never guessed |
 | `ENVELOPE_CONCORDIUM_REGISTRY_URL` | HTTP reader for CIS-8004 tokens; absent → badge checks report `unavailable` |
 | `ENVELOPE_CONCORDIUM_FACILITATOR_TESTNET` / `_MAINNET` | Facilitator base URL; absent → payments are refused |
@@ -187,6 +187,10 @@ All twelve are in `lib/api/route-policy.ts`, and `tests/route-authorization.test
 Mainnet is never enabled by a default. Payments need a facilitator **and** a signer; without both, every payment
 route refuses.
 
+`capabilities()` reports `payments`, `proposalOnly`, `completesPayment` and `x402Support` apart. The default signer
+is a wallet handoff, which prepares a proposal and signs nothing, so `x402Support` stays false in that mode: an
+Agent Card must not promise a payment path that cannot settle.
+
 ---
 
 ## 8. Test results (actually run)
@@ -194,9 +198,11 @@ route refuses.
 ```
 npx tsc --noEmit                       exit 0
 npm run build                           exit 0; /api/x402/[resource] and /api/concordium/* in the route list
-npx vitest run                         11 files passed | 34 skipped, 266 passed | 274 skipped
-npx vitest run tests/concordium-identity.test.ts tests/concordium-x402.test.ts tests/concordium-signer-policy.test.ts tests/concordium-seller.test.ts
-                                       4 files, 66 tests passed
+npx vitest run                         12 files passed | 34 skipped, 272 passed | 274 skipped
+npx vitest run tests/concordium-{config,identity,x402,signer-policy,seller}.test.ts
+                                       5 files, 72 tests passed
+MCP server, 19 tools                names and read-only annotations checked directly; the suite itself needs a database
+MCP server, read-only mode          10 tools, all read-only
 ```
 
 The migration chain was applied to an in-memory PostgreSQL (PGlite) from `0000` to `0018`: every file applied,
