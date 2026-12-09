@@ -91,10 +91,28 @@ Rules the code enforces:
 | `none` | refuses everything | a misconfiguration |
 
 There is deliberately **no server-side private-key signer**. An agent that can sign any transfer it is handed is
-a wallet outside Envelope's policy, and Envelope's limits would become advisory. Before a production signer can
-exist, it must (a) accept only an intent the gateway already verified, (b) be single-use per payment, (c) show the
-recipient, asset and amount to a human or an approved policy, and (d) be reviewed. Until then a real payment
-stops at `AWAITING_SIGNATURE`.
+a wallet outside Envelope's policy, and Envelope's limits would become advisory. Until then a real payment stops
+at `AWAITING_SIGNATURE`.
+
+### The gate a real signer must sit behind
+
+`lib/concordium/authorization.ts` is the shape a deployment's own signer (wallet bridge, HSM, remote policy
+service) must be wrapped in. It holds no key; it decides whether a key may be used.
+
+`policyGatedSigner({ raw, gate })` refuses unless all of these hold:
+
+1. the payment exists and is `RESERVED` or `AWAITING_SIGNATURE`;
+2. its signed intent has not expired;
+3. it carries a recorded 64-hex intent hash;
+4. the network, asset, atomic amount, recipient and resource shown to the signer equal the recorded payment;
+5. this is the first claim. The claim is atomic (`claim` returns `claimed` / `already` / `unavailable`), so two
+   concurrent arrivals cannot both sign;
+6. the raw signer returns a signature. A failure after the claim calls `gate.release`, so a broken signer strands
+   one payment instead of paying twice.
+
+It is exported and tested, and **not wired**: `signerFor()` still returns `wallet-handoff`, because this repository
+has no reviewed raw signer to wrap. A deployment that adds one must also implement `SigningGate.load/claim` over
+`concordium_payments` (claim = `UPDATE … SET status = 'AWAITING_SIGNATURE' WHERE id = … AND status = 'RESERVED'`).
 
 ---
 
@@ -171,9 +189,9 @@ route refuses.
 ```
 npx tsc --noEmit                       exit 0
 npm run build                           exit 0; /api/x402/[resource] and /api/concordium/* in the route list
-npx vitest run                         9 files passed | 34 skipped, 243 passed | 274 skipped
-npx vitest run tests/concordium-identity.test.ts tests/concordium-x402.test.ts
-                                       2 files, 43 tests passed
+npx vitest run                         10 files passed | 34 skipped, 258 passed | 274 skipped
+npx vitest run tests/concordium-identity.test.ts tests/concordium-x402.test.ts tests/concordium-signer-policy.test.ts
+                                       3 files, 58 tests passed
 ```
 
 The migration chain was applied to an in-memory PostgreSQL (PGlite) from `0000` to `0018`: every file applied,
@@ -198,7 +216,7 @@ Not tested against a live node, a real facilitator, or a wallet. No mainnet tran
 | 3 — Agent Card and CIS-8004 identity | done in code: card, hash, badge verification, recording. Hosting and verification tested. On-chain registration is **not** submitted: it must be signed by the owner's wallet, and no wallet is integrated |
 | 4 — wallet binding challenge | done in code and tested, except the wallet proof itself: no Concordium verifier is installed, so a real proof returns `unavailable`. Only the non-production mock proof can complete a binding |
 | 5 — x402 merchant side | done in code: 402, header, verify, settle, finality, record, release. Exercised only with a scripted facilitator, not a live one |
-| 6 — buyer side | intent, comparison, reservation, proposal and settlement are done; signing is a handoff by design |
+| 6 — buyer side | intent, comparison, reservation, proposal, the policy gate for a real signer and settlement are done; signing is a handoff by default |
 | 7 — receipts, SDK, MCP, UI | receipt builder; SDK read methods (`agentCard`, `concordiumIdentity`, `verifyBadge`, `concordiumStatus`, `concordiumPayment`, `x402Requirements`); four MCP **read** tools (`envelope_agent_card`, `envelope_concordium_identity`, `envelope_concordium_verify_badge`, `envelope_x402_requirements`). No UI, and no MCP tool that signs or pays |
 | 8 — hardening | pure security tests are in place; concurrency and RLS tests were not run here |
 

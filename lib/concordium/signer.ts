@@ -33,7 +33,7 @@ export type SignerResult =
 
 export type PaymentSigner = {
   id: string;
-  kind: "wallet-handoff" | "mock" | "none";
+  kind: "wallet-handoff" | "mock" | "none" | "remote";
   available(): boolean;
   sign(request: SignerRequest): Promise<SignerResult>;
 };
